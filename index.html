@@ -2439,10 +2439,17 @@
     let lastGestureVideoTime = -1;
     let gestureState = {label:'等待手势…', openFrames:0, fistFrames:0, pinchFrames:0};
 
+    function withTimeout(promise, ms, label){
+      let timer;
+      return Promise.race([
+        Promise.resolve(promise).finally(()=> clearTimeout(timer)),
+        new Promise((_, reject)=>{ timer = setTimeout(()=> reject(new Error(label + '超时')), ms); })
+      ]);
+    }
+
     async function toggleGesture(){
       if(state.gestureOn){ stopGesture(); return; }
       try{
-        setStatus('正在启动手势识别…','warn');
         await startGesture();
         state.gestureOn = true;
         $('btnGesture').classList.add('on','toggled');
@@ -2464,31 +2471,40 @@
         throw new Error('需 HTTPS 或 localhost 才能使用摄像头');
       }
       // Request the camera first so the permission prompt appears immediately,
-      // and devices without one fail fast before downloading the model.
+      // and devices without one fail fast before loading the model.
+      setStatus('正在请求摄像头权限…','warn');
       const video = $('gestureVideo');
-      gestureStream = await navigator.mediaDevices.getUserMedia({
+      gestureStream = await withTimeout(navigator.mediaDevices.getUserMedia({
         video: { facingMode:'user', width:{ideal:640}, height:{ideal:480} }, audio:false
-      });
+      }), 20000, '摄像头请求');
       video.srcObject = gestureStream;
-      await video.play();
+      // Show the preview before play(): some browsers stall play() on hidden videos.
+      $('gesturePreview').classList.add('show');
+      await withTimeout(video.play(), 10000, '摄像头画面启动');
 
-      const vision = await import('./vendor/mediapipe/vision_bundle.mjs');
+      setStatus('正在加载手势模型…','warn');
+      const vision = await withTimeout(import('./vendor/mediapipe/vision_bundle.mjs'), 20000, '手势库加载');
       const { FilesetResolver, HandLandmarker } = vision;
-      const fileset = await FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
+      const wasmBase = new URL('./vendor/mediapipe/wasm', location.href).href;
+      const fileset = await withTimeout(FilesetResolver.forVisionTasks(wasmBase), 15000, 'WASM 准备');
+      const modelAssetPath = new URL('./vendor/mediapipe/hand_landmarker.task', location.href).href;
       const makeOptions = delegate => ({
-        baseOptions: {
-          modelAssetPath: './vendor/mediapipe/hand_landmarker.task',
-          delegate
-        },
+        baseOptions: { modelAssetPath, delegate },
         runningMode: 'VIDEO',
         numHands: 1
       });
       try{
-        handLandmarker = await HandLandmarker.createFromOptions(fileset, makeOptions('GPU'));
+        // Some GPUs hang instead of rejecting on WebGL delegate init, so cap the wait.
+        setStatus('正在初始化 GPU 手势模型…','warn');
+        handLandmarker = await withTimeout(
+          HandLandmarker.createFromOptions(fileset, makeOptions('GPU')), 15000, 'GPU 初始化'
+        );
       }catch(e){
-        // Some devices/drivers cannot provide a WebGL delegate for MediaPipe.
         console.warn('GPU delegate unavailable, falling back to CPU', e);
-        handLandmarker = await HandLandmarker.createFromOptions(fileset, makeOptions('CPU'));
+        setStatus('正在切换 CPU 模式…','warn');
+        handLandmarker = await withTimeout(
+          HandLandmarker.createFromOptions(fileset, makeOptions('CPU')), 30000, 'CPU 初始化'
+        );
       }
       runGestureLoop();
     }
