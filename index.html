@@ -511,8 +511,8 @@
 
     function resizeBloom(){
       if(!bloomScene.rtBright) return;
-      const w = Math.floor(window.innerWidth * 0.5);
-      const h = Math.floor(window.innerHeight * 0.5);
+      const w = Math.max(2, Math.floor(window.innerWidth * 0.5));
+      const h = Math.max(2, Math.floor(window.innerHeight * 0.5));
       bloomScene.rtBright.setSize(w,h);
       bloomScene.rtBlurH.setSize(w,h);
       bloomScene.rtBlurV.setSize(w,h);
@@ -569,8 +569,8 @@
 
     let _fullRT = null;
     function getFullRenderTarget(){
-      const w = Math.floor(window.innerWidth * (renderer.getPixelRatio()));
-      const h = Math.floor(window.innerHeight * (renderer.getPixelRatio()));
+      const w = Math.max(2, Math.floor(window.innerWidth * (renderer.getPixelRatio())));
+      const h = Math.max(2, Math.floor(window.innerHeight * (renderer.getPixelRatio())));
       if(!_fullRT || _fullRT.width !== w || _fullRT.height !== h){
         if(_fullRT) _fullRT.dispose();
         _fullRT = new THREE.WebGLRenderTarget(w,h,{ minFilter:THREE.LinearFilter, magFilter:THREE.LinearFilter, format:THREE.RGBAFormat });
@@ -1246,7 +1246,7 @@
     }
 
     function resize(){
-      const w = window.innerWidth, h = window.innerHeight;
+      const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight);
       renderer.setSize(w,h,false);
       camera.aspect = w/h;
       camera.updateProjectionMatrix();
@@ -2466,6 +2466,81 @@
       }
     }
 
+    let wasmFactoryPath = '';
+    // Load the Emscripten WASM loader script with our own timeout/error handling.
+    // MediaPipe's internal loader waits on script load/error events with no timeout.
+    async function ensureWasmFactory(loaderPath){
+      if(self.ModuleFactory && wasmFactoryPath === loaderPath) return;
+      if(loaderPath !== wasmFactoryPath){ self.ModuleFactory = self.Module = void 0; wasmFactoryPath = ''; }
+      await withTimeout(new Promise((resolve, reject)=>{
+        const s = document.createElement('script');
+        s.src = loaderPath;
+        s.crossOrigin = 'anonymous';
+        s.onload = ()=> self.ModuleFactory ? (wasmFactoryPath = loaderPath, resolve()) : reject(new Error('WASM 加载器未暴露 ModuleFactory'));
+        s.onerror = ()=> reject(new Error('WASM 加载器脚本加载失败'));
+        document.head.appendChild(s);
+      }), 15000, 'WASM 加载器');
+    }
+
+    async function createHandLandmarker(vision){
+      const { FilesetResolver, HandLandmarker } = vision;
+      const wasmDir = new URL('./vendor/mediapipe/wasm', location.href).href;
+      const modelAssetPath = new URL('./vendor/mediapipe/hand_landmarker.task', location.href).href;
+      const preferSimd = await withTimeout(FilesetResolver.isSimdSupported(), 10000, 'SIMD 检测').catch(()=>false);
+      const candidates = preferSimd
+        ? ['vision_wasm_internal', 'vision_wasm_nosimd_internal']
+        : ['vision_wasm_nosimd_internal'];
+
+      // Emscripten can hang on WASM instantiation without rejecting its ready
+      // promise, so validate the binary first and keep a non-SIMD fallback.
+      let chosen = null;
+      const wasmErrors = [];
+      for(const name of candidates){
+        try{
+          setStatus('正在校验手势模型 WASM…','warn');
+          const buf = await withTimeout(fetch(wasmDir + '/' + name + '.wasm').then(r=>{
+            if(!r.ok) throw new Error('HTTP ' + r.status);
+            return r.arrayBuffer();
+          }), 30000, 'WASM 下载');
+          if(!WebAssembly.validate(new Uint8Array(buf))) throw new Error('WASM 指令不受当前浏览器支持');
+          chosen = name;
+          break;
+        }catch(e){ wasmErrors.push(name + ': ' + (e.message || e)); }
+      }
+      if(!chosen) throw new Error('手势 WASM 不可用（' + wasmErrors.join('；') + '）');
+
+      const makeOptions = delegate => ({
+        baseOptions: { modelAssetPath, delegate },
+        runningMode: 'VIDEO',
+        numHands: 1
+      });
+      const attempts = [
+        { label:'GPU', wasm:chosen, delegate:'GPU', timeout:15000 },
+        { label:'CPU', wasm:chosen, delegate:'CPU', timeout:25000 }
+      ];
+      if(chosen === 'vision_wasm_internal'){
+        attempts.push({ label:'CPU 非SIMD', wasm:'vision_wasm_nosimd_internal', delegate:'CPU', timeout:30000 });
+      }
+
+      const fails = [];
+      for(const a of attempts){
+        try{
+          const loaderPath = wasmDir + '/' + a.wasm + '.js';
+          setStatus('正在初始化手势模型（' + a.label + '）…','warn');
+          await ensureWasmFactory(loaderPath);
+          const fileset = { wasmLoaderPath: loaderPath, wasmBinaryPath: wasmDir + '/' + a.wasm + '.wasm' };
+          return await withTimeout(
+            HandLandmarker.createFromOptions(fileset, makeOptions(a.delegate)),
+            a.timeout, a.label + ' 初始化'
+          );
+        }catch(e){
+          fails.push(a.label + ': ' + (e.message || e));
+          console.warn('手势初始化失败', a.label, e);
+        }
+      }
+      throw new Error('模型初始化失败（' + fails.join('；') + '）');
+    }
+
     async function startGesture(){
       if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
         throw new Error('需 HTTPS 或 localhost 才能使用摄像头');
@@ -2483,29 +2558,8 @@
       await withTimeout(video.play(), 10000, '摄像头画面启动');
 
       setStatus('正在加载手势模型…','warn');
-      const vision = await withTimeout(import('./vendor/mediapipe/vision_bundle.mjs'), 20000, '手势库加载');
-      const { FilesetResolver, HandLandmarker } = vision;
-      const wasmBase = new URL('./vendor/mediapipe/wasm', location.href).href;
-      const fileset = await withTimeout(FilesetResolver.forVisionTasks(wasmBase), 15000, 'WASM 准备');
-      const modelAssetPath = new URL('./vendor/mediapipe/hand_landmarker.task', location.href).href;
-      const makeOptions = delegate => ({
-        baseOptions: { modelAssetPath, delegate },
-        runningMode: 'VIDEO',
-        numHands: 1
-      });
-      try{
-        // Some GPUs hang instead of rejecting on WebGL delegate init, so cap the wait.
-        setStatus('正在初始化 GPU 手势模型…','warn');
-        handLandmarker = await withTimeout(
-          HandLandmarker.createFromOptions(fileset, makeOptions('GPU')), 15000, 'GPU 初始化'
-        );
-      }catch(e){
-        console.warn('GPU delegate unavailable, falling back to CPU', e);
-        setStatus('正在切换 CPU 模式…','warn');
-        handLandmarker = await withTimeout(
-          HandLandmarker.createFromOptions(fileset, makeOptions('CPU')), 30000, 'CPU 初始化'
-        );
-      }
+      const vision = await withTimeout(import('./vendor/mediapipe/vision_bundle.js'), 20000, '手势库加载');
+      handLandmarker = await createHandLandmarker(vision);
       runGestureLoop();
     }
 

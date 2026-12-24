@@ -23,7 +23,7 @@
      vendor/
        three.module.js
        fonts/*.woff2
-       mediapipe/vision_bundle.mjs
+       mediapipe/vision_bundle.js
        mediapipe/hand_landmarker.task
        mediapipe/wasm/*
    ```
@@ -56,6 +56,6 @@
 | --- | --- |
 | `vendor/three.module.js` | Three.js 0.160.0 |
 | `vendor/fonts/*.woff2` | Cormorant Garamond / Great Vibes 拉丁装饰字体（中文使用系统宋体/雅黑） |
-| `vendor/mediapipe/vision_bundle.mjs` | MediaPipe Tasks Vision 0.10.14 |
+| `vendor/mediapipe/vision_bundle.js` | MediaPipe Tasks Vision 0.10.14 |
 | `vendor/mediapipe/wasm/*` | MediaPipe WASM（SIMD / 非 SIMD 两套） |
 | `vendor/mediapipe/hand_landmarker.task` | 手部关键点模型（约 7.8 MB） |
