@@ -1,0 +1,138 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#070913">
+    <link rel="icon" href="data:,">
+    <meta name="description" content="车机版节日奇境：圣诞树、跨年烟火与生日蛋糕，手势或按钮均可操控。">
+    <title>节日奇境 · 车机版</title>
+    <!-- 同一个站点还会用 www.teruyi.com、a.teruyi.com 等入口打开（摄像头权限被拒后
+         需要换一个 origin 重新问一次）。内容完全一样，声明主域避免被搜索引擎当成重复站。 -->
+    <link rel="canonical" href="https://teruyi.com/">
+    <!-- 启动层：纯内联，不额外请求。JS 还没下载完时用户已经能看到画面，
+         不再是几秒白屏。场景渲染出第一帧后由 main.js 淡出移除。 -->
+    <style>
+      #boot-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;
+        align-items:center;justify-content:center;gap:clamp(14px,2.2vh,26px);
+        background:radial-gradient(ellipse at 50% 42%,#14203c 0%,#0b1224 46%,#060a14 82%);
+        color:#f2eee9;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+        transition:opacity .55s ease;opacity:1}
+      #boot-splash.is-done{opacity:0;pointer-events:none}
+      #boot-splash .bs-art{width:clamp(96px,15vh,148px);height:clamp(96px,15vh,148px);
+        filter:drop-shadow(0 0 18px rgba(236,206,159,.35));animation:bs-float 3.4s ease-in-out infinite}
+      #boot-splash .bs-title{font-family:Georgia,serif;font-size:clamp(20px,3.2vh,30px);
+        letter-spacing:.16em;color:#f6ebdd;opacity:.94}
+      #boot-splash .bs-sub{font-size:clamp(12px,1.7vh,15px);letter-spacing:.14em;color:#ecce9f;opacity:.72}
+      #boot-splash .bs-hint{max-width:min(460px,86vw);padding:0 18px;text-align:center;
+        font-size:clamp(10.5px,1.5vh,13px);line-height:1.75;color:#9aa7ba;letter-spacing:.02em}
+      #boot-splash .bs-hint[hidden]{display:none}
+      #boot-splash .bs-bar{width:clamp(120px,26vw,210px);height:2px;border-radius:2px;
+        background:rgba(236,206,159,.18);overflow:hidden}
+      #boot-splash .bs-bar i{display:block;width:42%;height:100%;border-radius:2px;
+        background:linear-gradient(90deg,rgba(236,206,159,0),#ecce9f,rgba(236,206,159,0));
+        animation:bs-slide 1.5s cubic-bezier(.4,0,.6,1) infinite}
+      /* 真实下载进度：把滑动占位条换成按百分比走的实心条 */
+      #boot-splash .bs-bar.is-real i{width:0;animation:none;border-radius:2px;
+        background:linear-gradient(90deg,#b98f4e,#ecce9f);transition:width .3s ease}
+      @keyframes bs-float{0%,100%{transform:translateY(-3px)}50%{transform:translateY(3px)}}
+      @keyframes bs-slide{0%{transform:translateX(-100%)}100%{transform:translateX(255%)}}
+      @media (prefers-reduced-motion:reduce){
+        #boot-splash .bs-art,#boot-splash .bs-bar i{animation:none}
+      }
+    </style>
+    <script type="module" crossorigin src="./assets/index-C2yCuC51.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CZlsYdI1.css">
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="boot-splash" aria-live="polite">
+      <svg class="bs-art" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="bs-g" x1="60" y1="16" x2="60" y2="108" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#f6ebdd"/><stop offset="1" stop-color="#ecce9f" stop-opacity=".5"/>
+          </linearGradient>
+        </defs>
+        <path d="M60 10 l3.4 8.2 8.9 .8 -6.8 5.8 2.1 8.6 -7.6-4.5 -7.6 4.5 2.1-8.6 -6.8-5.8 8.9-.8 Z"
+              fill="#ecce9f" fill-opacity=".92"/>
+        <g stroke="url(#bs-g)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M50 50 L60 33 L70 50"/>
+          <path d="M41 74 L60 54 L79 74"/>
+          <path d="M31 100 L60 78 L89 100"/>
+          <path d="M60 100 L60 108"/>
+          <path d="M50 108 L70 108"/>
+        </g>
+      </svg>
+      <div class="bs-title">节日奇境</div>
+      <div class="bs-bar"><i></i></div>
+      <div class="bs-sub">正在准备你的节日场景</div>
+      <div class="bs-hint" id="bs-hint" hidden></div>
+      <script>
+        // 第一次打开：3D 场景 + 手势模型实际传输约 9MB（gzip 后），会慢一些。
+        // 必须说清楚，否则用户以为网站坏了。加载成功后 main.js 写 xm-boot-v1，以后不再提示。
+        (function () {
+          try {
+            // 只有真正走完过一次启动（'1'）才不再提示。'booting' 说明上次启动没走完，
+            // 也就是崩溃看门狗接手的那台车——这时候不能还跟他说"首次加载约 9MB"。
+            var last = localStorage.getItem('xm-boot-v1');
+            if (last === '1') return;
+            var hint = document.getElementById('bs-hint');
+            var sub = document.querySelector('#boot-splash .bs-sub');
+            if (last === 'booting') {
+              // 只说事实，不替用户下结论，也不预设"这次一定降级"——
+              // 只有连续两次没打开完才会进省内存模式（见 bootguard.js）。
+              if (sub) sub.textContent = '正在重新加载场景…';
+              if (hint) {
+                hint.textContent = '上次没有打开完，这次重新加载。如果这台车反复打不开，系统会自动换成更省内存的方式。';
+                hint.hidden = false;
+              }
+              return;
+            }
+            if (sub) sub.textContent = '正在加载 3D 场景与手势模型…';
+            if (hint) {
+              hint.innerHTML = '首次打开需要下载 3D 场景和手势模型（约 9MB），一般 10~30 秒。<br>加载过一次后，以后打开就是秒开，请稍等。';
+              hint.hidden = false;
+            }
+          } catch (e) {}
+        })();
+      </script>
+    </div>
+    <noscript>
+      <div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+        background:#080b15;color:#f2eee9;font-family:system-ui,sans-serif;padding:24px;text-align:center">
+        需要开启 JavaScript 与 WebGL 2 才能进入节日场景。
+      </div>
+    </noscript>
+    <!-- 车机会话：在本机生成一个 32 位 ID 并写回 ?code=，
+         让主包启动时就能按它去后端取素材。手机上扫码时带上同一个 ID。 -->
+    <script>
+      (function () {
+        try {
+          var HEX32 = /^[0-9a-f]{32}$/i;
+          var sp = new URLSearchParams(location.search);
+          var given = (sp.get('code') || '').trim();
+          // 短链形式 /code/<32位> 也要认：只认 ?code= 的话，短链进来的浏览器
+          // 会被当成全新匿名会话（等于把会员身份丢了）。
+          if (!given) {
+            var m = location.pathname.match(/^\/code\/([0-9a-f]{32})\/?$/i);
+            if (m) given = m[1];
+          }
+          if (HEX32.test(given)) { localStorage.setItem('xm_link', given.toLowerCase()); return; }
+          var sid = localStorage.getItem('xm_link') || '';
+          if (!HEX32.test(sid)) {
+            var a = new Uint8Array(16);
+            (window.crypto || window.msCrypto).getRandomValues(a);
+            sid = Array.prototype.map.call(a, function (b) {
+              return ('0' + b.toString(16)).slice(-2);
+            }).join('');
+            localStorage.setItem('xm_link', sid);
+          }
+          sp.set('code', sid);
+          history.replaceState(null, '', location.pathname + '?' + sp.toString() + location.hash);
+        } catch (e) {}
+      })();
+    </script>
+    <script src="./link-widget.js" defer></script>
+  </body>
+</html>
+
