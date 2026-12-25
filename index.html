@@ -2824,16 +2824,18 @@
       // fingers, while in a thumb+index finger heart the thumb extends out.
       const thumbOut = d(lm[4], lm[0]) / handScale;
       const thumbStraight = d(lm[4], lm[0]) / Math.max(0.01, d(lm[3], lm[0]));
-      const indexBent = d(lm[8], lm[0]) <= d(lm[6], lm[0]) * 1.16;
+      const indexBent = d(lm[8], lm[0]) <= d(lm[6], lm[0]) * 1.22;
       const otherFolded = !ext[1] && !ext[2] && !ext[3];
       // Both variants of 🫰: tips touching/crossed, or thumb tip across the
       // bent index finger (index PIP close to thumb tip).
-      const thumbIndexTouch = pinchRatio < 0.42;
-      const thumbCrossIndex = d(lm[4], lm[6]) / handScale < 0.38 && pinchRatio < 0.62;
-      const fingerHeartLoose = otherFolded && indexBent && thumbStraight > 1.08
-        && (thumbIndexTouch || thumbCrossIndex);
-      const fingerHeartStrong = fingerHeartLoose && thumbOut > 0.88
-        && thumbStraight > 1.14 && (pinchRatio < 0.38 || d(lm[4], lm[6]) / handScale < 0.34);
+      const thumbIndexTouch = pinchRatio < 0.44;
+      const thumbCrossIndex = d(lm[4], lm[6]) / handScale < 0.42 && pinchRatio < 0.68;
+      const heartGeometry = otherFolded && indexBent && (thumbIndexTouch || thumbCrossIndex);
+      // Extended thumb (tip clearly beyond its IP joint, reaching out of the
+      // palm) is what separates 🫰 from a plain fist, where the thumb stays
+      // tucked across the curled fingers.
+      const fingerHeart = heartGeometry && thumbStraight > 1.10 && thumbOut > 0.86;
+      const fingerHeartSofter = heartGeometry && thumbStraight > 1.04;
 
       // MediaPipe returns gestures as Array<Array<Category>> (one list per hand).
       const firstHand = gestures && gestures.length ? gestures[0] : null;
@@ -2842,11 +2844,9 @@
       const score = g ? (g.score ?? 1) : 0;
       let kind = '';
 
-      // Official model has no 🫰 class (it often labels it Closed_Fist or None),
-      // so thumb+index geometry is checked first. A confident fist without a
-      // clearly extended thumb still wins.
-      const confidentFist = name === 'Closed_Fist' && score >= 0.6;
-      if(fingerHeartStrong || (fingerHeartLoose && !confidentFist)) kind = 'heart';
+      // Official model has no 🫰 class (it usually labels it Closed_Fist or None),
+      // so landmark geometry is authoritative for the single-hand finger heart.
+      if(fingerHeart || (fingerHeartSofter && !(name === 'Closed_Fist' && score >= 0.55))) kind = 'heart';
       // Keep 🤟 ILoveYou working as an alternative heart gesture.
       else if(score >= 0.65 && name === 'ILoveYou' && ext[0] && ext[3] && !ext[1] && !ext[2]) kind = 'heart';
       else if(score >= 0.5 && name === 'Closed_Fist' && extendedCount <= 2) kind = 'fist';
