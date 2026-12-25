@@ -218,10 +218,10 @@
           <ul>
             <li><span>🖐</span><b>张掌</b> 星云散开</li>
             <li><span>✊</span><b>握拳</b> 聚合成树</li>
-            <li><span>🤟</span><b>比心</b> 爱心模式</li>
+            <li><span>🫰</span><b>比心</b> 拇指食指比心</li>
             <li><span>🤏</span><b>捏合</b> 拉近视角</li>
           </ul>
-          <div class="g-guide-tip">把手放进画面，光线充足；手掌左右移动可转动圣诞树。比心请伸出拇指、食指和小指。</div>
+          <div class="g-guide-tip">把手放进画面，光线充足；手掌左右移动可转动圣诞树。比心用拇指和食指交叉/相碰，其余手指收拢。</div>
         </div>
       </div>
     </div>
@@ -2820,6 +2820,20 @@
       );
       const extendedCount = ext.filter(Boolean).length;
       const pinchRatio = d(lm[4], lm[8]) / handScale;
+      // Thumb reach and bend: in a fist the thumb is tucked across the curled
+      // fingers, while in a thumb+index finger heart the thumb extends out.
+      const thumbOut = d(lm[4], lm[0]) / handScale;
+      const thumbStraight = d(lm[4], lm[0]) / Math.max(0.01, d(lm[3], lm[0]));
+      const indexBent = d(lm[8], lm[0]) <= d(lm[6], lm[0]) * 1.16;
+      const otherFolded = !ext[1] && !ext[2] && !ext[3];
+      // Both variants of 🫰: tips touching/crossed, or thumb tip across the
+      // bent index finger (index PIP close to thumb tip).
+      const thumbIndexTouch = pinchRatio < 0.42;
+      const thumbCrossIndex = d(lm[4], lm[6]) / handScale < 0.38 && pinchRatio < 0.62;
+      const fingerHeartLoose = otherFolded && indexBent && thumbStraight > 1.08
+        && (thumbIndexTouch || thumbCrossIndex);
+      const fingerHeartStrong = fingerHeartLoose && thumbOut > 0.88
+        && thumbStraight > 1.14 && (pinchRatio < 0.38 || d(lm[4], lm[6]) / handScale < 0.34);
 
       // MediaPipe returns gestures as Array<Array<Category>> (one list per hand).
       const firstHand = gestures && gestures.length ? gestures[0] : null;
@@ -2828,11 +2842,13 @@
       const score = g ? (g.score ?? 1) : 0;
       let kind = '';
 
-      // 🤟 ILoveYou shape: index + pinky extended, middle + ring folded.
-      // Requiring this geometry (and higher confidence) keeps a fist from being
-      // mistaken for a finger heart.
-      const isILYShape = ext[0] && ext[3] && !ext[1] && !ext[2];
-      if(score >= 0.65 && name === 'ILoveYou' && (isILYShape || (score >= 0.85 && extendedCount >= 2))) kind = 'heart';
+      // Official model has no 🫰 class (it often labels it Closed_Fist or None),
+      // so thumb+index geometry is checked first. A confident fist without a
+      // clearly extended thumb still wins.
+      const confidentFist = name === 'Closed_Fist' && score >= 0.6;
+      if(fingerHeartStrong || (fingerHeartLoose && !confidentFist)) kind = 'heart';
+      // Keep 🤟 ILoveYou working as an alternative heart gesture.
+      else if(score >= 0.65 && name === 'ILoveYou' && ext[0] && ext[3] && !ext[1] && !ext[2]) kind = 'heart';
       else if(score >= 0.5 && name === 'Closed_Fist' && extendedCount <= 2) kind = 'fist';
       else if(score >= 0.5 && name === 'Open_Palm' && extendedCount >= 3) kind = 'open';
       else if(score >= 0.5 && name === 'Pinch' && extendedCount >= 2) kind = 'pinch';
@@ -2863,9 +2879,9 @@
         if(gestureState.openFrames === 8 && state.mode !== MODES.SCATTER) setMode(MODES.SCATTER);
       } else if(kind === 'heart'){
         gestureState.heartFrames++; gestureState.openFrames=0; gestureState.fistFrames=0; gestureState.pinchFrames=0;
-        $('gestureLabel').textContent = '🤟 比心 · 爱心模式';
+        $('gestureLabel').textContent = '🫰 比心 · 爱心模式';
         // Deterministic: heart enters heart mode; fist / open palm exits it.
-        if(gestureState.heartFrames === 12 && state.mode !== MODES.HEART) setMode(MODES.HEART);
+        if(gestureState.heartFrames === 8 && state.mode !== MODES.HEART) setMode(MODES.HEART);
       } else {
         $('gestureLabel').textContent = name
           ? `手势：${name} ${Math.round(score * 100)}%`
