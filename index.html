@@ -120,12 +120,25 @@
       transition:opacity 1s ease, transform 1s ease}
     .intro.show .intro-text{opacity:1;transform:translateY(0) scale(1)}
 
-    /* Gesture preview */
-    .gesture-preview{position:absolute;right:16px;top:calc(16px + var(--safe-t));width:min(180px,28vw);aspect-ratio:4/3;border-radius:14px;overflow:hidden;z-index:15;
-      border:1px solid rgba(255,217,138,.28);background:rgba(0,0,0,.35);box-shadow:0 8px 26px rgba(0,0,0,.4);display:none}
+    /* Gesture preview & user guide */
+    .gesture-preview{position:absolute;right:16px;top:calc(16px + var(--safe-t));width:min(196px,30vw);z-index:15;display:none}
     .gesture-preview.show{display:block}
-    .gesture-preview video,.gesture-preview canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
-    .gesture-preview .g-label{position:absolute;left:8px;bottom:6px;font-size:10px;color:#ffe9b8;background:rgba(0,0,0,.45);padding:3px 7px;border-radius:999px;letter-spacing:.05em}
+    .gesture-cam{position:relative;width:100%;aspect-ratio:4/3;border-radius:14px;overflow:hidden;
+      border:1px solid rgba(255,217,138,.28);background:rgba(0,0,0,.35);box-shadow:0 8px 26px rgba(0,0,0,.4)}
+    .gesture-cam video,.gesture-cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+    .gesture-cam .g-label{position:absolute;left:8px;bottom:6px;font-size:10px;color:#ffe9b8;background:rgba(0,0,0,.45);padding:3px 7px;border-radius:999px;letter-spacing:.05em}
+    .gesture-guide{margin-top:8px;padding:9px 10px;border-radius:12px;color:rgba(235,241,250,.9);
+      background:rgba(10,16,30,.72);border:1px solid rgba(255,217,138,.22);box-shadow:0 8px 26px rgba(0,0,0,.35);
+      backdrop-filter:blur(8px);font-size:11px;line-height:1.6}
+    .g-guide-title{display:flex;align-items:center;justify-content:space-between;color:#ffe6a8;font-weight:600;letter-spacing:.06em;cursor:pointer;user-select:none}
+    .g-guide-close{border:0;background:transparent;color:rgba(255,230,168,.75);font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
+    .gesture-guide ul{list-style:none;margin:5px 0 0;padding:0}
+    .gesture-guide li{display:flex;align-items:center;gap:5px;white-space:nowrap}
+    .gesture-guide li span{width:17px;text-align:center}
+    .gesture-guide li b{color:#ffe6a8;font-weight:600}
+    .g-guide-tip{margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,.1);color:rgba(230,237,247,.62);font-size:10px}
+    .gesture-guide.collapsed .g-guide-body{display:none}
+    .gesture-guide.collapsed .g-guide-title{margin:0}
 
     /* Small screens */
     @media (max-width: 760px){
@@ -137,7 +150,8 @@
       .viewer-nav.prev{left:6px;top:auto;bottom:-56px;transform:none}
       .viewer-nav.next{right:6px;top:auto;bottom:-56px;transform:none}
       .viewer-inner{padding-bottom:50px}
-      .gesture-preview{width:120px}
+      .gesture-preview{width:min(156px,42vw)}
+      .gesture-guide{font-size:10px;padding:7px 8px}
     }
     @media (prefers-reduced-motion: reduce){
       .intro,.intro .intro-text,.toolbar,.btn{transition:none}
@@ -157,13 +171,30 @@
 
     <div class="hint" id="hint">
       <b>拖拽</b>旋转 · <b>滚轮/双指</b>缩放 · <b>点击</b>撒星光<br>
-      <b>双击</b>放烟花 · <b>H</b>隐藏界面 · <b>R</b>重置视角
+      <b>双击</b>放烟花 · <b>G</b>开启手势 · <b>H</b>隐藏界面 · <b>R</b>重置视角
     </div>
 
     <div class="gesture-preview" id="gesturePreview">
-      <video id="gestureVideo" playsinline muted autoplay></video>
-      <canvas id="gestureCanvas"></canvas>
-      <div class="g-label" id="gestureLabel">手势识别中</div>
+      <div class="gesture-cam">
+        <video id="gestureVideo" playsinline muted autoplay></video>
+        <canvas id="gestureCanvas"></canvas>
+        <div class="g-label" id="gestureLabel">手势识别中</div>
+      </div>
+      <div class="gesture-guide" id="gestureGuide">
+        <div class="g-guide-title" id="gestureGuideToggle" title="点击收起/展开手势说明">
+          <span>手势操作提示</span>
+          <button type="button" class="g-guide-close" id="btnGuideClose" aria-label="收起手势说明">×</button>
+        </div>
+        <div class="g-guide-body">
+          <ul>
+            <li><span>🖐</span><b>张掌</b> 星云散开</li>
+            <li><span>✊</span><b>握拳</b> 聚合成树</li>
+            <li><span>🤟</span><b>比心</b> 爱心模式</li>
+            <li><span>🤏</span><b>捏合</b> 拉近视角</li>
+          </ul>
+          <div class="g-guide-tip">把手放进画面，保持光线充足；手掌左右移动可转动圣诞树</div>
+        </div>
+      </div>
     </div>
 
     <div class="toolbar" id="toolbar" role="toolbar" aria-label="圣诞树控制栏">
@@ -2660,8 +2691,10 @@
         video: { facingMode:'user', width:{ideal:640}, height:{ideal:480} }, audio:false
       }), 20000, '摄像头请求');
       video.srcObject = gestureStream;
-      // Show the preview before play(): some browsers stall play() on hidden videos.
+      // Show the preview and operation guide before play(): some browsers stall
+      // play() on hidden videos.
       $('gesturePreview').classList.add('show');
+      $('gestureGuide').classList.remove('collapsed');
       await withTimeout(video.play(), 10000, '摄像头画面启动');
 
       setStatus('正在加载手势模型…','warn');
@@ -2817,6 +2850,7 @@
     }
 
     $('btnGesture').addEventListener('click', toggleGesture);
+    $('gestureGuideToggle').addEventListener('click', ()=> $('gestureGuide').classList.toggle('collapsed'));
 
     // ---------------------- Keyboard ----------------------
     window.addEventListener('keydown', (e)=>{
