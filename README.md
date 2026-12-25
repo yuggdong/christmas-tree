@@ -1,6 +1,6 @@
 # 星河圣诞树 · Galaxy Christmas Tree
 
-完全离线自包含的单页 3D 圣诞树（所有依赖都在 `vendor/` 下，不访问外部 CDN）。
+自包含的单页 3D 圣诞树：常规功能完全离线（Three.js、字体都在 `vendor/` 下）；手势识别优先加载本地 `vendor/` 中的模型与 WASM，若网络慢或失败会自动切换到国内可访问的 CDN 镜像。
 
 ## 本地预览
 
@@ -24,7 +24,7 @@
        three.module.js
        fonts/*.woff2
        mediapipe/vision_bundle.js
-       mediapipe/hand_landmarker.task
+       mediapipe/gesture_recognizer.task
        mediapipe/wasm/*
    ```
    （`nobody.*`、`teruyi.*`、`zwxll.*` 是参考源码，不需要上传。）
@@ -58,4 +58,8 @@
 | `vendor/fonts/*.woff2` | Cormorant Garamond / Great Vibes 拉丁装饰字体（中文使用系统宋体/雅黑） |
 | `vendor/mediapipe/vision_bundle.js` | MediaPipe Tasks Vision 0.10.14 |
 | `vendor/mediapipe/wasm/*` | MediaPipe WASM（SIMD / 非 SIMD 两套） |
-| `vendor/mediapipe/hand_landmarker.task` | 手部关键点模型（约 7.8 MB） |
+| `vendor/mediapipe/gesture_recognizer.task` | 官方手势分类模型（约 8.0 MB，直接识别张掌/握拳/捏合并输出 21 点骨架） |
+
+## 手势识别的加载策略
+
+首次开启手势时会依次尝试：本地 `vendor/` → `registry.npmmirror.com`（WASM）/ `cdn.jsdelivr.net`（模型）→ 官方 CDN，下载过程显示 MB 进度；模型和 WASM 只下载一次并缓存在内存中，重试或切换 GPU/CPU 不会重复下载。浏览器会缓存文件，后续打开无需重新下载。
