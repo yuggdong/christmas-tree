@@ -2456,7 +2456,7 @@
     let gestureStream = null;
     let gestureRAF = 0;
     let lastGestureVideoTime = -1;
-    let gestureState = {label:'等待手势…', openFrames:0, fistFrames:0, pinchFrames:0};
+    let gestureState = {label:'等待手势…', openFrames:0, fistFrames:0, pinchFrames:0, heartFrames:0, lastHeartToggle:-3000};
 
     function withTimeout(promise, ms, label){
       let timer;
@@ -2710,6 +2710,7 @@
               gestureState.openFrames = Math.max(0, gestureState.openFrames-1);
               gestureState.fistFrames = Math.max(0, gestureState.fistFrames-1);
               gestureState.pinchFrames = Math.max(0, gestureState.pinchFrames-1);
+              gestureState.heartFrames = Math.max(0, gestureState.heartFrames-2);
               $('gestureLabel').textContent = '未检测到手';
             }
           }
@@ -2747,46 +2748,63 @@
       const targetY = (0.5 - palm.x) * 3.2;
       state.targetRotateY += (targetY - (state.targetRotateY % (Math.PI*2))) * 0.002;
 
-      // Official gesture classification first; fall back to landmark heuristics
-      // for low-confidence or unclassified poses.
-      const g = gestures && gestures.length ? gestures[0] : null;
+      const d = (a,b)=>Math.hypot(a.x-b.x, a.y-b.y);
+      const handScale = Math.max(0.05, d(lm[0], lm[9]));
+      // Rotation-invariant finger extension: compare tip vs PIP distance to wrist.
+      const ext = [8,12,16,20].map((tip,i)=>
+        d(lm[tip], lm[0]) > d(lm[[6,10,14,18][i]], lm[0]) * 1.08
+      );
+      const extendedCount = ext.filter(Boolean).length;
+      const pinchRatio = d(lm[4], lm[8]) / handScale;
+
+      // MediaPipe returns gestures as Array<Array<Category>> (one list per hand).
+      const firstHand = gestures && gestures.length ? gestures[0] : null;
+      const g = firstHand ? (Array.isArray(firstHand) ? firstHand[0] : firstHand) : null;
       const name = g ? g.categoryName : '';
       const score = g ? (g.score ?? 1) : 0;
       let kind = '';
-      if(name === 'Open_Palm' && score >= 0.5) kind = 'open';
-      else if(name === 'Closed_Fist' && score >= 0.5) kind = 'fist';
-      else if(name === 'Pinch' && score >= 0.5) kind = 'pinch';
-      else{
-        // This model has no "Pinch" class; detect it from thumb/index distance
-        // normalized by hand size so it works at any distance from the camera.
-        const d = (a,b)=>Math.hypot(a.x-b.x, a.y-b.y);
-        const handScale = Math.max(0.05, d(lm[0], lm[9]));
-        const extendedCount = [
-          d(lm[4], lm[17]) > d(lm[3], lm[17]) * 1.05,
-          lm[8].y < lm[6].y - 0.02,
-          lm[12].y < lm[10].y - 0.02,
-          lm[16].y < lm[14].y - 0.02,
-          lm[20].y < lm[18].y - 0.02
-        ].filter(Boolean).length;
-        if(d(lm[4], lm[8]) / handScale < 0.55) kind = 'pinch';
-        else if(extendedCount <= 1) kind = 'fist';
-        else if(extendedCount >= 4) kind = 'open';
+
+      // Official classification takes priority; this model has no Pinch class,
+      // but does provide ILoveYou which we use for the heart gesture.
+      if(score >= 0.55){
+        if(name === 'Open_Palm') kind = 'open';
+        else if(name === 'Closed_Fist') kind = 'fist';
+        else if(name === 'ILoveYou') kind = 'heart';
+        else if(name === 'Pinch') kind = 'pinch';
       }
+      // Fallback only for None / low-confidence poses. A fist also brings thumb
+      // and index close together, so pinch requires other fingers to be extended.
+      if(!kind){
+        if(pinchRatio < 0.5 && extendedCount >= 2) kind = 'pinch';
+        else if(extendedCount >= 4) kind = 'open';
+        else if(extendedCount <= 1 && pinchRatio < 0.45 && ext[0] && !ext[1]) kind = 'heart';
+        else if(extendedCount <= 1) kind = 'fist';
+      }
+      // Never reinterpret a confident fist as a pinch.
+      if(kind === 'pinch' && name === 'Closed_Fist' && score >= 0.4) kind = 'fist';
 
       if(kind === 'pinch'){
-        gestureState.pinchFrames++; gestureState.openFrames=0; gestureState.fistFrames=0;
+        gestureState.pinchFrames++; gestureState.openFrames=0; gestureState.fistFrames=0; gestureState.heartFrames=0;
         $('gestureLabel').textContent = '🤏 捏合 · 微调';
         if(gestureState.pinchFrames === 6){
           state.targetDistance = clamp(state.targetDistance - 2.5, 18, 58);
         }
       } else if(kind === 'fist'){
-        gestureState.fistFrames++; gestureState.openFrames=0; gestureState.pinchFrames=0;
+        gestureState.fistFrames++; gestureState.openFrames=0; gestureState.pinchFrames=0; gestureState.heartFrames=0;
         $('gestureLabel').textContent = '✊ 握拳 · 聚合成树';
         if(gestureState.fistFrames === 8 && state.mode !== MODES.TREE) setMode(MODES.TREE);
       } else if(kind === 'open'){
-        gestureState.openFrames++; gestureState.fistFrames=0; gestureState.pinchFrames=0;
+        gestureState.openFrames++; gestureState.fistFrames=0; gestureState.pinchFrames=0; gestureState.heartFrames=0;
         $('gestureLabel').textContent = '🖐 张掌 · 星云散开';
         if(gestureState.openFrames === 8 && state.mode !== MODES.SCATTER) setMode(MODES.SCATTER);
+      } else if(kind === 'heart'){
+        gestureState.heartFrames++; gestureState.openFrames=0; gestureState.fistFrames=0; gestureState.pinchFrames=0;
+        $('gestureLabel').textContent = '🫰 比心 · 爱心模式';
+        const now = performance.now();
+        if(gestureState.heartFrames === 10 && now - gestureState.lastHeartToggle > 2500){
+          gestureState.lastHeartToggle = now;
+          toggleHeart();
+        }
       } else {
         $('gestureLabel').textContent = name
           ? `手势：${name} ${Math.round(score * 100)}%`
@@ -2794,6 +2812,7 @@
         gestureState.openFrames = Math.max(0, gestureState.openFrames-1);
         gestureState.fistFrames = Math.max(0, gestureState.fistFrames-1);
         gestureState.pinchFrames = Math.max(0, gestureState.pinchFrames-1);
+        gestureState.heartFrames = Math.max(0, gestureState.heartFrames-2);
       }
     }
 
