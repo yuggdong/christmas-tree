@@ -2482,6 +2482,33 @@
       }), 15000, 'WASM 加载器');
     }
 
+    // Stream-download a binary with an inactivity timeout (instead of a hard
+    // total limit) so slow but progressing connections are not cut off.
+    async function fetchBinaryWithProgress(url, label){
+      const resp = await withTimeout(fetch(url), 25000, label + '连接');
+      if(!resp.ok) throw new Error('HTTP ' + resp.status);
+      const total = Number(resp.headers.get('content-length')) || 0;
+      if(!resp.body) return new Uint8Array(await withTimeout(resp.arrayBuffer(), 180000, label + '下载'));
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let received = 0;
+      while(true){
+        const {done, value} = await withTimeout(reader.read(), 30000, label + ' 停滞');
+        if(done) break;
+        chunks.push(value);
+        received += value.length;
+        const mb = (received / 1048576).toFixed(1);
+        setStatus('正在' + label + '（' + mb + (total ? ' / ' + (total / 1048576).toFixed(1) : '') + ' MB）…','warn');
+      }
+      const out = new Uint8Array(received);
+      let off = 0;
+      for(const c of chunks){ out.set(c, off); off += c.length; }
+      return out;
+    }
+
+    const gestureWasmCache = new Map();
+    let gestureModelBuffer = null;
+
     async function createHandLandmarker(vision){
       const { FilesetResolver, HandLandmarker } = vision;
       const wasmDir = new URL('./vendor/mediapipe/wasm', location.href).href;
@@ -2491,18 +2518,25 @@
         ? ['vision_wasm_internal', 'vision_wasm_nosimd_internal']
         : ['vision_wasm_nosimd_internal'];
 
+      // Download the hand model once and pass it as a buffer, so delegate
+      // retries never re-fetch the 7.8 MB file.
+      setStatus('正在下载手势模型…','warn');
+      try{
+        gestureModelBuffer = await fetchBinaryWithProgress(modelAssetPath, '下载手势模型');
+      }catch(e){ throw new Error('手势模型下载失败：' + (e.message || e)); }
+
       // Emscripten can hang on WASM instantiation without rejecting its ready
       // promise, so validate the binary first and keep a non-SIMD fallback.
       let chosen = null;
       const wasmErrors = [];
       for(const name of candidates){
         try{
-          setStatus('正在校验手势模型 WASM…','warn');
-          const buf = await withTimeout(fetch(wasmDir + '/' + name + '.wasm').then(r=>{
-            if(!r.ok) throw new Error('HTTP ' + r.status);
-            return r.arrayBuffer();
-          }), 30000, 'WASM 下载');
-          if(!WebAssembly.validate(new Uint8Array(buf))) throw new Error('WASM 指令不受当前浏览器支持');
+          let bytes = gestureWasmCache.get(name);
+          if(!bytes){
+            bytes = await fetchBinaryWithProgress(wasmDir + '/' + name + '.wasm', '下载 WASM');
+            if(!WebAssembly.validate(bytes)) throw new Error('WASM 指令不受当前浏览器支持');
+            gestureWasmCache.set(name, bytes);
+          }
           chosen = name;
           break;
         }catch(e){ wasmErrors.push(name + ': ' + (e.message || e)); }
@@ -2510,16 +2544,18 @@
       if(!chosen) throw new Error('手势 WASM 不可用（' + wasmErrors.join('；') + '）');
 
       const makeOptions = delegate => ({
-        baseOptions: { modelAssetPath, delegate },
+        baseOptions: gestureModelBuffer
+          ? { modelAssetBuffer: gestureModelBuffer, delegate }
+          : { modelAssetPath, delegate },
         runningMode: 'VIDEO',
         numHands: 1
       });
       const attempts = [
-        { label:'GPU', wasm:chosen, delegate:'GPU', timeout:15000 },
-        { label:'CPU', wasm:chosen, delegate:'CPU', timeout:25000 }
+        { label:'GPU', wasm:chosen, delegate:'GPU', timeout:20000 },
+        { label:'CPU', wasm:chosen, delegate:'CPU', timeout:30000 }
       ];
       if(chosen === 'vision_wasm_internal'){
-        attempts.push({ label:'CPU 非SIMD', wasm:'vision_wasm_nosimd_internal', delegate:'CPU', timeout:30000 });
+        attempts.push({ label:'CPU 非SIMD', wasm:'vision_wasm_nosimd_internal', delegate:'CPU', timeout:40000 });
       }
 
       const fails = [];
@@ -2528,6 +2564,9 @@
           const loaderPath = wasmDir + '/' + a.wasm + '.js';
           setStatus('正在初始化手势模型（' + a.label + '）…','warn');
           await ensureWasmFactory(loaderPath);
+          // Passing the cached bytes via Module.wasmBinary prevents Emscripten
+          // from fetching the 9.4 MB WASM a second time.
+          self.Module = { wasmBinary: gestureWasmCache.get(a.wasm) };
           const fileset = { wasmLoaderPath: loaderPath, wasmBinaryPath: wasmDir + '/' + a.wasm + '.wasm' };
           return await withTimeout(
             HandLandmarker.createFromOptions(fileset, makeOptions(a.delegate)),
