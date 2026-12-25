@@ -2667,6 +2667,9 @@
       setStatus('正在加载手势模型…','warn');
       const vision = await withTimeout(import('./vendor/mediapipe/vision_bundle.js'), 20000, '手势库加载');
       gestureRecognizer = await createGestureRecognizer(vision);
+      // Must be true before runGestureLoop() starts, otherwise its first frame
+      // exits early and never schedules the next frame.
+      state.gestureOn = true;
       runGestureLoop();
     }
 
@@ -2721,7 +2724,7 @@
         }
         gestureRAF = requestAnimationFrame(loop);
       };
-      loop();
+      gestureRAF = requestAnimationFrame(loop);
     }
 
     function drawHand(ctx, lm, w, h){
