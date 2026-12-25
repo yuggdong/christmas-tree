@@ -2555,7 +2555,7 @@
         : ['vision_wasm_nosimd_internal'];
 
       // Download the gesture model once (local -> CDN mirrors) and pass it as a
-      // buffer, so delegate retries never re-fetch the 8 MB file.
+      // buffer, so CPU/SIMD retries never re-fetch the 8 MB file.
       if(!gestureModelBuffer){
         const bytes = await fetchBinaryFromSources(MODEL_URLS, '下载手势模型');
         if(bytes.length < 1000000) throw new Error('手势模型文件异常（' + bytes.length + ' 字节）');
@@ -2580,17 +2580,15 @@
       }
       if(!chosen) throw new Error('手势 WASM 不可用（' + wasmErrors.join('；') + '）');
 
-      const makeOptions = delegate => ({
-        baseOptions: { modelAssetBuffer: gestureModelBuffer, delegate },
+      // CPU delegate only: avoids WebGL/GPU driver hangs on some devices.
+      const makeOptions = () => ({
+        baseOptions: { modelAssetBuffer: gestureModelBuffer, delegate: 'CPU' },
         runningMode: 'VIDEO',
         numHands: 1
       });
-      const attempts = [
-        { label:'GPU', wasm:chosen, delegate:'GPU', timeout:20000 },
-        { label:'CPU', wasm:chosen, delegate:'CPU', timeout:30000 }
-      ];
+      const attempts = [{ label:'CPU', wasm:chosen, timeout:30000 }];
       if(chosen === 'vision_wasm_internal'){
-        attempts.push({ label:'CPU 非SIMD', wasm:'vision_wasm_nosimd_internal', delegate:'CPU', timeout:40000 });
+        attempts.push({ label:'CPU 非SIMD', wasm:'vision_wasm_nosimd_internal', timeout:40000 });
       }
 
       const fails = [];
@@ -2602,7 +2600,7 @@
           self.Module = { wasmBinary: gestureWasmCache.get(a.wasm) };
           const fileset = { wasmLoaderPath: loaderPath, wasmBinaryPath: wasmUrls(a.wasm, 'wasm')[0] };
           return await withTimeout(
-            GestureRecognizer.createFromOptions(fileset, makeOptions(a.delegate)),
+            GestureRecognizer.createFromOptions(fileset, makeOptions()),
             a.timeout, a.label + ' 初始化'
           );
         }catch(e){
@@ -2653,24 +2651,36 @@
       const video = $('gestureVideo');
       const gCanvas = $('gestureCanvas');
       const gCtx = gCanvas.getContext('2d');
+      let inferenceErrors = 0;
       const loop = ()=>{
         if(!state.gestureOn || !gestureRecognizer) return;
-        if(video.readyState >= 2 && video.currentTime !== lastGestureVideoTime){
-          lastGestureVideoTime = video.currentTime;
-          gCanvas.width = video.videoWidth || 640;
-          gCanvas.height = video.videoHeight || 480;
-          gCtx.clearRect(0,0,gCanvas.width,gCanvas.height);
-          const result = gestureRecognizer.recognizeForVideo(video, performance.now());
-          if(result.landmarks && result.landmarks.length){
-            const lm = result.landmarks[0];
-            drawHand(gCtx, lm, gCanvas.width, gCanvas.height);
-            handleGesture(lm, result.gestures);
-          } else {
-            gestureState.openFrames = Math.max(0, gestureState.openFrames-1);
-            gestureState.fistFrames = Math.max(0, gestureState.fistFrames-1);
-            gestureState.pinchFrames = Math.max(0, gestureState.pinchFrames-1);
-            $('gestureLabel').textContent = '未检测到手';
+        try{
+          if(video.readyState >= 2 && video.currentTime !== lastGestureVideoTime){
+            lastGestureVideoTime = video.currentTime;
+            gCanvas.width = video.videoWidth || 640;
+            gCanvas.height = video.videoHeight || 480;
+            gCtx.clearRect(0,0,gCanvas.width,gCanvas.height);
+            const result = gestureRecognizer.recognizeForVideo(video, performance.now());
+            inferenceErrors = 0;
+            if(result.landmarks && result.landmarks.length){
+              const lm = result.landmarks[0];
+              drawHand(gCtx, lm, gCanvas.width, gCanvas.height);
+              handleGesture(lm, result.gestures);
+            } else {
+              gestureState.openFrames = Math.max(0, gestureState.openFrames-1);
+              gestureState.fistFrames = Math.max(0, gestureState.fistFrames-1);
+              gestureState.pinchFrames = Math.max(0, gestureState.pinchFrames-1);
+              $('gestureLabel').textContent = '未检测到手';
+            }
           }
+        }catch(err){
+          // Never let a bad frame kill the recognition loop.
+          console.error('手势逐帧识别异常', err);
+          inferenceErrors++;
+          if(inferenceErrors >= 5){
+            $('gestureLabel').textContent = '识别异常：' + ((err && err.message) || err);
+          }
+          if(inferenceErrors > 60){ stopGesture(); return; }
         }
         gestureRAF = requestAnimationFrame(loop);
       };
@@ -2707,7 +2717,10 @@
       else if(name === 'Closed_Fist' && score >= 0.5) kind = 'fist';
       else if(name === 'Pinch' && score >= 0.5) kind = 'pinch';
       else{
+        // This model has no "Pinch" class; detect it from thumb/index distance
+        // normalized by hand size so it works at any distance from the camera.
         const d = (a,b)=>Math.hypot(a.x-b.x, a.y-b.y);
+        const handScale = Math.max(0.05, d(lm[0], lm[9]));
         const extendedCount = [
           d(lm[4], lm[17]) > d(lm[3], lm[17]) * 1.05,
           lm[8].y < lm[6].y - 0.02,
@@ -2715,7 +2728,7 @@
           lm[16].y < lm[14].y - 0.02,
           lm[20].y < lm[18].y - 0.02
         ].filter(Boolean).length;
-        if(d(lm[4], lm[8]) < 0.06) kind = 'pinch';
+        if(d(lm[4], lm[8]) / handScale < 0.55) kind = 'pinch';
         else if(extendedCount <= 1) kind = 'fist';
         else if(extendedCount >= 4) kind = 'open';
       }
@@ -2735,7 +2748,9 @@
         $('gestureLabel').textContent = '🖐 张掌 · 星云散开';
         if(gestureState.openFrames === 8 && state.mode !== MODES.SCATTER) setMode(MODES.SCATTER);
       } else {
-        $('gestureLabel').textContent = name ? `手势：${name}` : '未识别手势';
+        $('gestureLabel').textContent = name
+          ? `手势：${name} ${Math.round(score * 100)}%`
+          : '未识别手势';
         gestureState.openFrames = Math.max(0, gestureState.openFrames-1);
         gestureState.fistFrames = Math.max(0, gestureState.fistFrames-1);
         gestureState.pinchFrames = Math.max(0, gestureState.pinchFrames-1);
