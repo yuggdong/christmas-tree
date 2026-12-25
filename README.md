@@ -62,4 +62,9 @@
 
 ## 手势识别的加载策略
 
-首次开启手势时会依次尝试：本地 `vendor/` → `registry.npmmirror.com`（WASM）/ `cdn.jsdelivr.net`（模型）→ 官方 CDN，下载过程显示 MB 进度；模型和 WASM 只下载一次并缓存在内存中，重试或切换 GPU/CPU 不会重复下载。浏览器会缓存文件，后续打开无需重新下载。
+为避免 GitHub Pages 在大陆下载慢，手势的大文件**优先走大陆可直连 CDN**，本地 `vendor/` 作为离线兜底：
+
+- 模型（8.0 MB，gzip 传输约 6.0 MB）：`cdn.jsdelivr.net` → `fastly.jsdelivr.net` → `unpkg.com` → Google 官方 → 本地 `vendor/mediapipe/gesture_recognizer.task`
+- WASM（约 9.0 MB）：`registry.npmmirror.com`（阿里国内镜像）→ `cdn.jsdelivr.net` → 本地 `vendor/mediapipe/wasm/`
+
+下载时显示 MB 进度；若某个源速度低于约 120 KB/s 或停滞，会自动切换下一个源（最后一个兜底源不限速）。下载成功后会写入 Cache Storage，之后重开页面直接读缓存，无需再次联网；识别固定使用 CPU 委托，避免 GPU 驱动问题。

@@ -2433,17 +2433,19 @@
     $('btnMusic').addEventListener('click', ()=>toggleMusic());
 
     // ---------------------- Gesture (MediaPipe GestureRecognizer) ----------------------
-    // Primary source is self-hosted in vendor/; CDN mirrors act as fast fallbacks
-    // when the host (e.g. GitHub Pages) is slow or unreachable.
+    // Mainland-friendly CDNs come FIRST so GitHub Pages hosting never becomes the
+    // bottleneck; self-hosted vendor/ files remain as an offline fallback.
     const WASM_CDN_BASES = [
-      null, // local ./vendor/mediapipe/wasm
       'https://registry.npmmirror.com/@mediapipe/tasks-vision/0.10.14/files/wasm',
-      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm',
+      null // local ./vendor/mediapipe/wasm
     ];
     const MODEL_URLS = [
-      new URL('./vendor/mediapipe/gesture_recognizer.task', location.href).href,
       'https://cdn.jsdelivr.net/npm/dsh-gesture-control@0.1.9/assets/gesture_recognizer.task',
-      'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task'
+      'https://fastly.jsdelivr.net/npm/dsh-gesture-control@0.1.9/assets/gesture_recognizer.task',
+      'https://unpkg.com/dsh-gesture-control@0.1.9/assets/gesture_recognizer.task',
+      'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task',
+      new URL('./vendor/mediapipe/gesture_recognizer.task', location.href).href
     ];
     function wasmUrls(name, ext){
       const local = new URL('./vendor/mediapipe/wasm', location.href).href;
@@ -2508,37 +2510,72 @@
       throw new Error('WASM 加载器不可用（' + errs.join('；') + '）');
     }
 
-    // Stream-download a binary with an inactivity timeout (instead of a hard
-    // total limit) so slow but progressing connections are not cut off.
-    async function fetchBinaryWithProgress(url, label){
-      const resp = await withTimeout(fetch(url), 25000, label + '连接');
-      if(!resp.ok) throw new Error('HTTP ' + resp.status);
-      const total = Number(resp.headers.get('content-length')) || 0;
-      if(!resp.body) return new Uint8Array(await withTimeout(resp.arrayBuffer(), 180000, label + '下载'));
-      const reader = resp.body.getReader();
-      const chunks = [];
-      let received = 0;
-      while(true){
-        const {done, value} = await withTimeout(reader.read(), 30000, label + ' 停滞');
-        if(done) break;
-        chunks.push(value);
-        received += value.length;
-        const mb = (received / 1048576).toFixed(1);
-        setStatus('正在' + label + '（' + mb + (total ? ' / ' + (total / 1048576).toFixed(1) : '') + ' MB）…','warn');
-      }
-      const out = new Uint8Array(received);
-      let off = 0;
-      for(const c of chunks){ out.set(c, off); off += c.length; }
-      return out;
+    const GESTURE_CACHE = 'tree-gesture-assets-v1';
+    async function getAssetCache(){
+      try{ return self.caches ? await caches.open(GESTURE_CACHE) : null; }
+      catch{ return null; }
     }
 
-    // Try each source in order; fall through on timeout or HTTP error.
+    // Stream-download a binary, skipping hosts that stall or trickle too slowly.
+    // Successful downloads are cached in Cache Storage so reloads are instant.
+    async function fetchBinaryWithProgress(url, label, minSpeed){
+      const cache = await getAssetCache();
+      if(cache){
+        try{
+          const hit = await cache.match(url);
+          if(hit){
+            setStatus('正在读取' + label.replace(/^下载/, '') + '缓存…','warn');
+            return new Uint8Array(await hit.arrayBuffer());
+          }
+        }catch{}
+      }
+      const resp = await withTimeout(fetch(url), 12000, label + '连接');
+      if(!resp.ok) throw new Error('HTTP ' + resp.status);
+      // Fetch decompresses gzip/br automatically, so Content-Length then refers
+      // to the compressed size and must not be shown as the total.
+      const total = resp.headers.get('content-encoding')
+        ? 0 : (Number(resp.headers.get('content-length')) || 0);
+      let bytes;
+      if(!resp.body){
+        bytes = new Uint8Array(await withTimeout(resp.arrayBuffer(), 90000, label + '下载'));
+      }else{
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let received = 0;
+        const started = performance.now();
+        try{
+          while(true){
+            const {done, value} = await withTimeout(reader.read(), 12000, label + ' 停滞');
+            if(done) break;
+            chunks.push(value);
+            received += value.length;
+            const elapsed = (performance.now() - started) / 1000;
+            if(minSpeed && received > 240000 && elapsed > 1.5 && received / elapsed < minSpeed){
+              throw new Error('速度过慢');
+            }
+            const mb = (received / 1048576).toFixed(1);
+            setStatus('正在' + label + '（' + mb + (total ? ' / ' + (total / 1048576).toFixed(1) : '') + ' MB）…','warn');
+          }
+        }catch(e){ reader.cancel().catch(()=>{}); throw e; }
+        bytes = new Uint8Array(received);
+        let off = 0;
+        for(const c of chunks){ bytes.set(c, off); off += c.length; }
+      }
+      if(cache){
+        try{ await cache.put(url, new Response(bytes.slice().buffer, {headers:{'content-type':'application/octet-stream'}})); }
+        catch{}
+      }
+      return bytes;
+    }
+
+    // Try each source in order; the last mirror is allowed to be slow.
     async function fetchBinaryFromSources(urls, label){
       const errs = [];
-      for(const url of urls){
+      for(let i = 0; i < urls.length; i++){
+        const url = urls[i];
         try{
           setStatus('正在' + label + '…','warn');
-          return await fetchBinaryWithProgress(url, label);
+          return await fetchBinaryWithProgress(url, label, i < urls.length - 1 ? 120000 : 0);
         }catch(e){ errs.push(url.split('/')[2] + ': ' + (e.message || e)); }
       }
       throw new Error(label + '失败（' + errs.join('；') + '）');
