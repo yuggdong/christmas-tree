@@ -221,7 +221,7 @@
             <li><span>🫰</span><b>比心</b> 拇指食指比心</li>
             <li><span>🤏</span><b>捏合</b> 拉近视角</li>
           </ul>
-          <div class="g-guide-tip">把手放进画面，光线充足；手掌左右移动可转动圣诞树。比心用拇指和食指交叉/相碰，其余手指收拢。</div>
+          <div class="g-guide-tip">把手放进画面，光线充足；手掌左右/上下移动可同步转动圣诞树。比心用拇指和食指交叉/相碰，其余手指收拢。</div>
         </div>
       </div>
     </div>
@@ -446,6 +446,7 @@
       focusPhoto: -1,
       musicOn: false,
       gestureOn: false,
+      gestureHandActive: false,
       fireworksCooldown: 0,
       needsResize: true
     };
@@ -1912,12 +1913,14 @@
         state.heartBlend = lerp(state.heartBlend, state.targetHeartBlend, k);
       }
 
-      // auto rotate (disabled in heart mode so the shape stays readable)
-      if(state.autoRotate && state.mode !== MODES.HEART && !state.pointerDown){
+      // auto rotate (paused in heart mode, while dragging, and while a hand
+      // drives rotation so hand motion is synchronized with the tree)
+      if(state.autoRotate && state.mode !== MODES.HEART && !state.pointerDown && !state.gestureHandActive){
         state.targetRotateY += dt * 0.18;
       }
-      state.rotateY = lerp(state.rotateY, state.targetRotateY, 0.08);
-      state.rotateX = lerp(state.rotateX, state.targetRotateX, 0.08);
+      const follow = state.gestureHandActive ? 0.22 : 0.08;
+      state.rotateY = lerp(state.rotateY, state.targetRotateY, follow);
+      state.rotateX = lerp(state.rotateX, state.targetRotateX, follow);
       state.distance = lerp(state.distance, state.targetDistance, 0.08);
       updateCamera();
 
@@ -2518,7 +2521,7 @@
     let gestureStream = null;
     let gestureRAF = 0;
     let lastGestureVideoTime = -1;
-    let gestureState = {label:'等待手势…', openFrames:0, fistFrames:0, pinchFrames:0, heartFrames:0};
+    let gestureState = {label:'等待手势…', openFrames:0, fistFrames:0, pinchFrames:0, heartFrames:0, lastPalmX:null, lastPalmY:null};
 
     function withTimeout(promise, ms, label){
       let timer;
@@ -2739,6 +2742,8 @@
 
     function stopGesture(){
       state.gestureOn = false;
+      state.gestureHandActive = false;
+      gestureState.lastPalmX = null; gestureState.lastPalmY = null;
       $('btnGesture').classList.remove('on','toggled');
       $('gesturePreview').classList.remove('show');
       $('gestureLabel').textContent = '手势识别中';
@@ -2771,6 +2776,8 @@
               drawHand(gCtx, lm, gCanvas.width, gCanvas.height);
               handleGesture(lm, result.gestures);
             } else {
+              state.gestureHandActive = false;
+              gestureState.lastPalmX = null; gestureState.lastPalmY = null;
               gestureState.openFrames = Math.max(0, gestureState.openFrames-1);
               gestureState.fistFrames = Math.max(0, gestureState.fistFrames-1);
               gestureState.pinchFrames = Math.max(0, gestureState.pinchFrames-1);
@@ -2807,10 +2814,25 @@
     }
 
     function handleGesture(lm, gestures){
-      // map hand x to rotation (mirror)
+      // Synchronous gesture rotation: hand movement left/right spins the tree,
+      // up/down tilts the view, matching pointer drag direction (mirrored).
+      // Auto-rotation pauses while a hand is tracked so the tree follows the
+      // hand rather than a timer.
       const palm = lm[9];
-      const targetY = (0.5 - palm.x) * 3.2;
-      state.targetRotateY += (targetY - (state.targetRotateY % (Math.PI*2))) * 0.002;
+      if(gestureState.lastPalmX !== null){
+        const dx = palm.x - gestureState.lastPalmX;
+        const dy = palm.y - gestureState.lastPalmY;
+        // Ignore teleport jumps when a hand re-enters the frame.
+        if(Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25){
+          state.targetRotateY -= dx * 7.5;
+          if(state.mode !== MODES.HEART){
+            state.targetRotateX = clamp(state.targetRotateX + dy * 2.0, -0.25, 0.75);
+          }
+        }
+      }
+      gestureState.lastPalmX = palm.x;
+      gestureState.lastPalmY = palm.y;
+      state.gestureHandActive = true;
 
       const d = (a,b)=>Math.hypot(a.x-b.x, a.y-b.y);
       const handScale = Math.max(0.05, d(lm[0], lm[9]));
